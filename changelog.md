@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.3.17] - 2026-12-01
+
+### Update
+
+- over_max_post_size() changed to use graphemes to more accurately reflect the post length check carried out by Bluesky
+
 ## [2.3.16] - 2026-10-12
 
 ### Added

@@ -11,7 +11,8 @@ class BlueskyConsts
     const MAX_VIDEO_UPLOAD = 1;
     const MAX_VIDEO_DURATION = 600; // in seconds
     const MIN_POST_SIZE = 3;
-    const MAX_POST_SIZE = 300; // in characters (not currently used)
+    const MAX_POST_SIZE = 300; // in graphemes
+    const MAX_POST_BYTES = 3000; // in UTF-8 bytes
     const FILE_TYPES = [
         'image/jpeg',
         'image/png',

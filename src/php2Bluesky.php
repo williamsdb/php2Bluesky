@@ -211,16 +211,23 @@ class php2Bluesky
             $this->linkCardFallback = $linkCardFallback;
         }
 
-        // check for post > BlueskyConsts::MAX_POST_SIZE
-        if ($this->over_max_post_size($text) && $this->failOverMaxPostSize) {
-            throw new php2BlueskyException("Provided text greater than " . BlueskyConsts::MAX_POST_SIZE, 1005);
-        }
-
         // parse for URLs
         $urls = $this->mark_urls($text);
+        $text = $this->shorten_links($text, $urls);
+        if ($this->failOverMaxPostSize && $this->over_max_post_size($text)) {
+            throw new php2BlueskyException(
+                "Post text must fit within " . BlueskyConsts::MAX_POST_SIZE . " graphemes and "
+                    . BlueskyConsts::MAX_POST_BYTES . " UTF-8 bytes",
+                1005
+            );
+        }
+
         $links = array();
+        $textWithoutLinks = $text;
         if (!empty($urls)) {
             foreach ($urls as $url) {
+                $length = $url['end'] - $url['start'];
+                $textWithoutLinks = substr_replace($textWithoutLinks, str_repeat(' ', $length), $url['start'], $length);
                 $a = [
                     "index" => [
                         "byteStart" => $url['start'],
@@ -239,7 +246,7 @@ class php2Bluesky
         }
 
         // parse for Mentions
-        $mentionsData = $this->mark_mentions($connection, $text);
+        $mentionsData = $this->mark_mentions($connection, $textWithoutLinks);
         $mentions = array();
         if (!empty($mentionsData)) {
             foreach ($mentionsData as $mention) {
@@ -261,7 +268,7 @@ class php2Bluesky
         }
 
         // parse for hashtags
-        $hashtagData = $this->mark_hashtags($text);
+        $hashtagData = $this->mark_hashtags($textWithoutLinks);
         $hashtags = array();
         if (!empty($hashtagData)) {
             foreach ($hashtagData as $hashtag) {
@@ -617,22 +624,8 @@ class php2Bluesky
 
     private function mark_hashtags($text)
     {
-        // Regex to find and remove URLs
-        preg_match_all(RegexPatterns::URL_REGEX, $text, $urlMatches, PREG_OFFSET_CAPTURE);
-
-        // Replace URLs in the text with placeholders of the same length
-        $cleanText = $text;
-        foreach ($urlMatches[0] as $urlMatch) {
-            $url = $urlMatch[0];
-            $start = $urlMatch[1];
-            $urlLength = strlen($url);
-
-            // Replace URL with spaces to maintain position alignment
-            $cleanText = substr_replace($cleanText, str_repeat(' ', $urlLength), $start, $urlLength);
-        }
-
         // Regex to find hashtags
-        preg_match_all(RegexPatterns::TAG_REGEX, $cleanText, $matches, PREG_OFFSET_CAPTURE);
+        preg_match_all(RegexPatterns::TAG_REGEX, $text, $matches, PREG_OFFSET_CAPTURE);
 
         $hashtagData = array();
 
@@ -1076,11 +1069,64 @@ class php2Bluesky
     // check if the text is over the max post size
     private function over_max_post_size($text)
     {
-        if (strlen($text) > 300) {
-            return TRUE;
-        } else {
-            return FALSE;
+        if (strlen($text) > BlueskyConsts::MAX_POST_BYTES) {
+            return true;
         }
+
+        $graphemes = function_exists('grapheme_strlen')
+            ? grapheme_strlen($text)
+            : preg_match_all('/\X/u', $text);
+        return !is_int($graphemes) || $graphemes > BlueskyConsts::MAX_POST_SIZE;
+    }
+
+    private function shorten_links($text, &$urls)
+    {
+        $result = '';
+        $cursor = 0;
+        foreach ($urls as &$url) {
+            $result .= substr($text, $cursor, $url['start'] - $cursor);
+            $cursor = $url['end'];
+            $label = substr($text, $url['start'], $cursor - $url['start']);
+            $label = $this->short_link_label($label);
+            $url['start'] = strlen($result);
+            $result .= $label;
+            $url['end'] = strlen($result);
+        }
+        unset($url);
+
+        return $result . substr($text, $cursor);
+    }
+
+    private function short_link_label($label)
+    {
+        if (!preg_match('~^https?://~i', $label)) {
+            return $label;
+        }
+
+        $parts = parse_url($label);
+        if (empty($parts['host'])) {
+            return $label;
+        }
+
+        $host = strtolower($parts['host']);
+        $defaultPort = strtolower($parts['scheme']) === 'https' ? 443 : 80;
+        if (isset($parts['port']) && $parts['port'] !== $defaultPort) {
+            $host .= ':' . $parts['port'];
+        }
+
+        $path = $parts['path'] ?? '';
+        $query = $parts['query'] ?? '';
+        $fragment = $parts['fragment'] ?? '';
+        $suffix = ($path === '/' ? '' : $path)
+            . ($query === '' ? '' : '?' . $query)
+            . ($fragment === '' ? '' : '#' . $fragment);
+
+        // Browsers percent-encode non-ASCII bytes when serializing the URL suffix.
+        $suffix = preg_replace_callback('/[\x80-\xFF]+/', static function ($match) {
+            return rawurlencode($match[0]);
+        }, $suffix);
+
+        return $host . (strlen($suffix) > 15 ? substr($suffix, 0, 13) . '...' : $suffix);
     }
 
     private function extract_url_base($url)
